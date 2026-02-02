@@ -14,7 +14,7 @@
 """Object for storing task outputs in-memory during local execution."""
 
 import collections
-from typing import Any, Dict
+from typing import Any, Dict, Set
 
 
 class IOStore:
@@ -25,6 +25,7 @@ class IOStore:
                                      Dict[str,
                                           Any]] = collections.defaultdict(dict)
         self._parent_input_data: Dict[str, Any] = {}
+        self._skipped_tasks: Set[str] = set()
 
     def put_parent_input(
         self,
@@ -99,3 +100,35 @@ class IOStore:
             raise ValueError(
                 f"{common_exception_string}, but task '{task_name}' has no output named '{key}'."
             )
+
+    def mark_task_skipped(self, task_name: str) -> None:
+        """Mark a task as skipped (condition evaluated to False).
+
+        Args:
+            task_name: The name of the skipped task.
+        """
+        self._skipped_tasks.add(task_name)
+
+    def is_task_skipped(self, task_name: str) -> bool:
+        """Check if a task was skipped.
+
+        Args:
+            task_name: The name of the task to check.
+
+        Returns:
+            True if the task was skipped, False otherwise.
+        """
+        return task_name in self._skipped_tasks
+
+    def has_task_output(self, task_name: str, key: str) -> bool:
+        """Check if a task output exists.
+
+        Args:
+            task_name: Upstream task name.
+            key: Output name.
+
+        Returns:
+            True if the task output exists, False otherwise.
+        """
+        return (task_name in self._task_output_data and
+                key in self._task_output_data[task_name])

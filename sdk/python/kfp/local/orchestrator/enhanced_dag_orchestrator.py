@@ -60,35 +60,50 @@ class ConditionEvaluator:
         Returns:
             The resolved value
         """
-        # Remove the pipelinechannel-- prefix
-        actual_ref = channel_ref.replace('pipelinechannel--', '')
+        # Try with full channel_ref first (e.g., 'pipelinechannel--condition')
+        # then try without prefix (e.g., 'condition')
+        refs_to_try = [channel_ref]
+        if channel_ref.startswith('pipelinechannel--'):
+            refs_to_try.append(channel_ref.replace('pipelinechannel--', ''))
 
-        # Check if this is a task output reference
-        if '-Output' in actual_ref or '--' in actual_ref:
-            # Parse task output reference: task-name-Output or task-name--output-name
-            if '--' in actual_ref:
-                parts = actual_ref.split('--')
-                output_task_name = parts[0]
-                output_key = parts[1] if len(parts) > 1 else 'Output'
+        for ref in refs_to_try:
+            # Check if this is a task output reference
+            if '-Output' in ref or (ref != channel_ref and '--' in ref):
+                # Parse task output reference: task-name-Output or task-name--output-name
+                if '--' in ref:
+                    parts = ref.split('--')
+                    output_task_name = parts[0]
+                    output_key = parts[1] if len(parts) > 1 else 'Output'
+                else:
+                    parts = ref.split('-Output')
+                    output_task_name = parts[0]
+                    output_key = 'Output'
+
+                try:
+                    return io_store.get_task_output(output_task_name, output_key)
+                except Exception:
+                    continue
             else:
-                parts = actual_ref.split('-Output')
-                output_task_name = parts[0]
-                output_key = 'Output'
+                # This is a parent input parameter
+                try:
+                    return io_store.get_parent_input(ref)
+                except Exception:
+                    continue
 
-            try:
-                return io_store.get_task_output(output_task_name, output_key)
-            except Exception:
-                logging.warning(
-                    f'Could not resolve task output: {output_task_name}.{output_key}'
-                )
-                return None
+        logging.warning(f'Could not resolve pipeline channel: {channel_ref}')
+        return None
+
+    @staticmethod
+    def _value_to_python_literal(value: Any) -> str:
+        """Convert a value to a Python literal string for eval."""
+        if isinstance(value, str):
+            return f"'{value}'"
+        elif isinstance(value, bool):
+            return 'True' if value else 'False'
+        elif value is None:
+            return 'None'
         else:
-            # This is a parent input parameter
-            try:
-                return io_store.get_parent_input(actual_ref)
-            except Exception:
-                logging.warning(f'Could not resolve parent input: {actual_ref}')
-                return None
+            return str(value)
 
     @staticmethod
     def evaluate_condition(
@@ -108,29 +123,50 @@ class ConditionEvaluator:
             return True
 
         try:
-            # Create a safe evaluation environment
             safe_condition = condition
 
-            # Extract and resolve pipeline channel references
+            # Replace inputs.parameter_values['key'] with actual values
+            # Pattern matches: inputs.parameter_values['some-key']
+            param_pattern = r"inputs\.parameter_values\['([^']+)'\]"
+            param_matches = re.findall(param_pattern, condition)
+
+            for param_key in param_matches:
+                value = ConditionEvaluator._resolve_pipeline_channel(
+                    param_key, io_store)
+                if value is not None:
+                    value_str = ConditionEvaluator._value_to_python_literal(
+                        value)
+                    safe_condition = safe_condition.replace(
+                        f"inputs.parameter_values['{param_key}']", value_str)
+                else:
+                    logging.warning(
+                        f'Could not resolve parameter: {param_key}')
+                    return False
+
+            # Also handle standalone pipelinechannel-- references (legacy format)
             pipeline_channels = ConditionEvaluator._extract_pipeline_channels(
-                condition)
+                safe_condition)
 
             for channel_ref in pipeline_channels:
                 value = ConditionEvaluator._resolve_pipeline_channel(
                     channel_ref, io_store)
                 if value is not None:
-                    # Replace the reference with the actual value
-                    # Convert value to string representation for substitution
-                    if isinstance(value, str):
-                        safe_condition = safe_condition.replace(
-                            channel_ref, f"'{value}'")
-                    else:
-                        safe_condition = safe_condition.replace(
-                            channel_ref, str(value))
+                    value_str = ConditionEvaluator._value_to_python_literal(
+                        value)
+                    safe_condition = safe_condition.replace(
+                        channel_ref, value_str)
                 else:
                     logging.warning(
                         f'Could not resolve channel reference: {channel_ref}')
                     return False
+
+            # Replace CEL-style operators with Python equivalents
+            safe_condition = re.sub(r'\btrue\b', 'True', safe_condition)
+            safe_condition = re.sub(r'\bfalse\b', 'False', safe_condition)
+            safe_condition = safe_condition.replace('&&', ' and ')
+            safe_condition = safe_condition.replace('||', ' or ')
+            # Replace ! with 'not ' but not !=
+            safe_condition = re.sub(r'!(?!=)', 'not ', safe_condition)
 
             # Use a restricted evaluation environment for safety
             allowed_names = {
@@ -705,6 +741,7 @@ def run_enhanced_dag(
             logging.info(
                 f'Skipping conditional task {task_name} (condition evaluated to False)'
             )
+            io_store.mark_task_skipped(task_name)
 
     # Execute parallel for tasks
     parallel_executor = ParallelExecutor()

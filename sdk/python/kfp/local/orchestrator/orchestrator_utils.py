@@ -281,8 +281,38 @@ class OrchestratorUtils:
                     value_from_parameter.output_parameter_key,
                 )
             elif kind == 'value_from_oneof':
-                raise NotImplementedError(
-                    "'dsl.OneOf' is not yet supported in local execution.")
+                # OneOf: Get the output from whichever branch was executed
+                oneof_spec = parameter_selector_spec.value_from_oneof
+                found_values = []
+
+                for selector in oneof_spec.parameter_selectors:
+                    producer_task = selector.producer_subtask
+                    output_key = selector.output_parameter_key
+
+                    # Skip tasks that were skipped due to condition
+                    if io_store.is_task_skipped(producer_task):
+                        continue
+
+                    # Check if the task produced output
+                    if io_store.has_task_output(producer_task, output_key):
+                        value = io_store.get_task_output(producer_task,
+                                                         output_key)
+                        found_values.append((producer_task, value))
+
+                # Validation per proto spec:
+                # "If there are multiple values are available to select, the DAG will fail"
+                if len(found_values) == 0:
+                    raise ValueError(
+                        f"OneOf parameter '{root_output_key}': No value found. "
+                        f"All branches were skipped or produced no output.")
+                if len(found_values) > 1:
+                    producers = [p for p, _ in found_values]
+                    raise ValueError(
+                        f"OneOf parameter '{root_output_key}': Multiple values found "
+                        f"from tasks {producers}. Only one branch should produce output."
+                    )
+
+                outputs[root_output_key] = found_values[0][1]
             else:
                 raise ValueError(
                     f"Got unknown 'parameter_selector_spec' kind: {kind}")
@@ -307,17 +337,47 @@ class OrchestratorUtils:
         outputs = {}
         for root_output_key, artifact_selector_spec in dag_outputs_spec.artifacts.items(
         ):
-            len_artifact_selectors = len(
-                artifact_selector_spec.artifact_selectors)
-            if len_artifact_selectors != 1:
-                raise ValueError(
-                    f'Expected 1 artifact in ArtifactSelectorSpec. Got: {len_artifact_selectors}'
+            artifact_selectors = artifact_selector_spec.artifact_selectors
+            len_artifact_selectors = len(artifact_selectors)
+
+            if len_artifact_selectors == 1:
+                # Single selector (normal case)
+                artifact_selector = artifact_selectors[0]
+                outputs[root_output_key] = io_store.get_task_output(
+                    artifact_selector.producer_subtask,
+                    artifact_selector.output_artifact_key,
                 )
-            artifact_selector = artifact_selector_spec.artifact_selectors[0]
-            outputs[root_output_key] = io_store.get_task_output(
-                artifact_selector.producer_subtask,
-                artifact_selector.output_artifact_key,
-            )
+            else:
+                # Multiple selectors (OneOf for artifacts)
+                found_values = []
+
+                for selector in artifact_selectors:
+                    producer_task = selector.producer_subtask
+                    output_key = selector.output_artifact_key
+
+                    # Skip tasks that were skipped due to condition
+                    if io_store.is_task_skipped(producer_task):
+                        continue
+
+                    # Check if the task produced output
+                    if io_store.has_task_output(producer_task, output_key):
+                        value = io_store.get_task_output(producer_task,
+                                                         output_key)
+                        found_values.append((producer_task, value))
+
+                if len(found_values) == 0:
+                    raise ValueError(
+                        f"OneOf artifact '{root_output_key}': No value found. "
+                        f"All branches were skipped or produced no output.")
+                if len(found_values) > 1:
+                    producers = [p for p, _ in found_values]
+                    raise ValueError(
+                        f"OneOf artifact '{root_output_key}': Multiple values found "
+                        f"from tasks {producers}. Only one branch should produce output."
+                    )
+
+                outputs[root_output_key] = found_values[0][1]
+
         return outputs
 
     @classmethod

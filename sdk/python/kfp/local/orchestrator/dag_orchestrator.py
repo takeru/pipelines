@@ -76,21 +76,46 @@ def run_dag(
         component_spec = components[component_name]
         implementation = component_spec.WhichOneof('implementation')
         if implementation == 'dag':
-            # unlikely to exceed default max recursion depth of 1000
-            outputs, task_status = run_dag(
-                pipeline_resource_name=pipeline_resource_name,
-                dag_component_spec=component_spec,
-                components=components,
-                executors=executors,
-                dag_arguments=OrchestratorUtils.make_task_arguments(
-                    task_spec.inputs,
-                    io_store,
-                ),
-                pipeline_root=pipeline_root,
-                runner=runner,
-                unique_pipeline_id=unique_pipeline_id,
-                fail_stack=fail_stack,
-            )
+            # Check if the nested DAG has control flow features
+            nested_dag_spec = component_spec.dag
+            has_control_flow = any(
+                nested_task_spec.trigger_policy.condition
+                or nested_task_spec.WhichOneof('iterator')
+                for nested_task_spec in nested_dag_spec.tasks.values())
+
+            if has_control_flow:
+                # Use enhanced orchestrator for nested DAG with control flow
+                from kfp.local.orchestrator import enhanced_dag_orchestrator
+                outputs, task_status = enhanced_dag_orchestrator.run_enhanced_dag(
+                    pipeline_resource_name=pipeline_resource_name,
+                    dag_component_spec=component_spec,
+                    components=components,
+                    executors=executors,
+                    dag_arguments=OrchestratorUtils.make_task_arguments(
+                        task_spec.inputs,
+                        io_store,
+                    ),
+                    pipeline_root=pipeline_root,
+                    runner=runner,
+                    unique_pipeline_id=unique_pipeline_id,
+                    fail_stack=fail_stack,
+                )
+            else:
+                # unlikely to exceed default max recursion depth of 1000
+                outputs, task_status = run_dag(
+                    pipeline_resource_name=pipeline_resource_name,
+                    dag_component_spec=component_spec,
+                    components=components,
+                    executors=executors,
+                    dag_arguments=OrchestratorUtils.make_task_arguments(
+                        task_spec.inputs,
+                        io_store,
+                    ),
+                    pipeline_root=pipeline_root,
+                    runner=runner,
+                    unique_pipeline_id=unique_pipeline_id,
+                    fail_stack=fail_stack,
+                )
         else:
             # Use consolidated task execution logic from OrchestratorUtils
             outputs, task_status = OrchestratorUtils.execute_single_task(

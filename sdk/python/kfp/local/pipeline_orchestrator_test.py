@@ -695,6 +695,68 @@ class TestRunLocalPipeline(testing_utilities.LocalRunnerEnvironmentTestCase):
         # Condition detection should route to enhanced orchestrator
         # and evaluate the condition (false in this case, so task is skipped)
 
+    def test_condition_with_oneof_parameter_true_branch(self):
+        """Test dsl.If/Else with dsl.OneOf - true branch executes."""
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def return_value(x: int) -> int:
+            return x * 2
+
+        @dsl.pipeline
+        def my_pipeline(condition: bool) -> int:
+            with dsl.If(condition == True):
+                task_true = return_value(x=10)
+            with dsl.Else():
+                task_false = return_value(x=5)
+            return dsl.OneOf(task_true.output, task_false.output)
+
+        # condition=True: true branch executes, returns 10 * 2 = 20
+        task = my_pipeline(condition=True)
+        self.assertEqual(task.output, 20)
+
+    def test_condition_with_oneof_parameter_false_branch(self):
+        """Test dsl.If/Else with dsl.OneOf - false branch executes."""
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def return_value(x: int) -> int:
+            return x * 2
+
+        @dsl.pipeline
+        def my_pipeline(condition: bool) -> int:
+            with dsl.If(condition == True):
+                task_true = return_value(x=10)
+            with dsl.Else():
+                task_false = return_value(x=5)
+            return dsl.OneOf(task_true.output, task_false.output)
+
+        # condition=False: false branch executes, returns 5 * 2 = 10
+        task = my_pipeline(condition=False)
+        self.assertEqual(task.output, 10)
+
+    def test_condition_with_oneof_multiple_branches(self):
+        """Test dsl.If/Elif/Else with dsl.OneOf - multiple branches."""
+        local.init(local.SubprocessRunner(), pipeline_root=ROOT_FOR_TESTING)
+
+        @dsl.component
+        def return_string(s: str) -> str:
+            return s
+
+        @dsl.pipeline
+        def my_pipeline(size: str) -> str:
+            with dsl.If(size == 'small'):
+                task_small = return_string(s='SMALL')
+            with dsl.Elif(size == 'medium'):
+                task_medium = return_string(s='MEDIUM')
+            with dsl.Else():
+                task_large = return_string(s='LARGE')
+            return dsl.OneOf(task_small.output, task_medium.output, task_large.output)
+
+        self.assertEqual(my_pipeline(size='small').output, 'SMALL')
+        self.assertEqual(my_pipeline(size='medium').output, 'MEDIUM')
+        self.assertEqual(my_pipeline(size='large').output, 'LARGE')
+
     @mock.patch('sys.stdout', new_callable=stdlib_io.StringIO)
     def test_fails_with_raise_on_error_true(self, mock_stdout):
         local.init(local.SubprocessRunner(), raise_on_error=True)
